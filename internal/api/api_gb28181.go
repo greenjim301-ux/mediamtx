@@ -34,7 +34,7 @@ func (a *API) onGB28181DevicesList(ctx *gin.Context) {
 		return
 	}
 
-	c := a.Parent.APIConfigSnapshot()
+	c := a.Parent.APIConfigUnredactedSnapshot()
 	for i := range data.Items {
 		for j := range data.Items[i].Channels {
 			updateGB28181PathState(&data.Items[i].Channels[j], c.Paths)
@@ -62,7 +62,7 @@ func (a *API) onGB28181DevicesGet(ctx *gin.Context) {
 		return
 	}
 
-	c := a.Parent.APIConfigSnapshot()
+	c := a.Parent.APIConfigUnredactedSnapshot()
 	for i := range data.Channels {
 		updateGB28181PathState(&data.Channels[i], c.Paths)
 	}
@@ -83,7 +83,7 @@ func (a *API) onGB28181ChannelsList(ctx *gin.Context) {
 		return
 	}
 	data.PageCount = pageCount
-	c := a.Parent.APIConfigSnapshot()
+	c := a.Parent.APIConfigUnredactedSnapshot()
 	for i := range data.Items {
 		updateGB28181PathState(&data.Items[i], c.Paths)
 	}

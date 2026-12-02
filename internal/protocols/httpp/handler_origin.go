@@ -10,16 +10,13 @@ import (
 )
 
 func isOriginAllowed(origin string, allowOrigins []string) bool {
-	if len(allowOrigins) == 0 {
-		return false
+	// '*' allows every origin, including a missing or opaque ("null") one.
+	if slices.Contains(allowOrigins, "*") {
+		return true
 	}
 
-	// "null" is sent by browsers for file://, sandboxed iframes and similar
-	// origins that cannot be expressed as a scheme/host/port triple.
-	// It can't be compared with the entries of the list,
-	// therefore it is allowed by the wildcard only.
-	if origin == "null" {
-		return slices.Contains(allowOrigins, "*")
+	if len(allowOrigins) == 0 {
+		return false
 	}
 
 	originURL, err := url.Parse(origin)
@@ -37,10 +34,6 @@ func isOriginAllowed(origin string, allowOrigins []string) bool {
 	}
 
 	for _, o := range allowOrigins {
-		if o == "*" {
-			return true
-		}
-
 		allowedURL, errAllowed := url.Parse(o)
 		if errAllowed != nil {
 			continue

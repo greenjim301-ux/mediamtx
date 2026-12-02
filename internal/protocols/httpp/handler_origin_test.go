@@ -38,7 +38,7 @@ func TestHandlerOriginAddAllowOriginHeader(t *testing.T) {
 			expected:       "https://example.com",
 		},
 		{
-			name:           "everything allowed, null origin (file://, sandboxed iframe)",
+			name:           "everything allowed, null origin",
 			origin:         "null",
 			allowedOrigins: []string{"*"},
 			expected:       "null",
@@ -49,7 +49,6 @@ func TestHandlerOriginAddAllowOriginHeader(t *testing.T) {
 			allowedOrigins: []string{"https://example.com"},
 		},
 		{
-			name:           "allowed",
 			origin:         "https://example.org",
 			allowedOrigins: []string{"http://example.com", "https://example.org"},
 			expected:       "https://example.org",
@@ -205,6 +204,21 @@ func TestHandlerOriginBlockPostRequests(t *testing.T) {
 			name:           "cross-site with wildcard origin",
 			fetchSite:      "cross-site",
 			origin:         "https://example.com",
+			allowedOrigins: []string{"*"},
+			expectedStatus: http.StatusOK,
+			called:         true,
+		},
+		{
+			name:           "cross-site without origin, everything allowed",
+			fetchSite:      "cross-site",
+			allowedOrigins: []string{"*"},
+			expectedStatus: http.StatusOK,
+			called:         true,
+		},
+		{
+			name:           "cross-site with null origin, everything allowed",
+			fetchSite:      "cross-site",
+			origin:         "null",
 			allowedOrigins: []string{"*"},
 			expectedStatus: http.StatusOK,
 			called:         true,

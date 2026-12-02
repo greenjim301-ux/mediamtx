@@ -57,11 +57,18 @@ func (bindingGBServer) APIRecordInfo(string, time.Time, time.Time, string) (*def
 	return nil, nil
 }
 
+type bindingTestParent struct {
+	apiParent
+	conf *conf.Conf
+}
+
+func (p *bindingTestParent) APIConfigUnredactedSnapshot() *conf.Conf { return p.conf }
+
 func TestGB28181ChannelBindingResponse(t *testing.T) {
 	file := test.CreateTempFile(t, []byte("paths:\n  ~^gb28181/(.+)$:\n    source: gb28181://$G1\n    sourceOnDemand: true\n  all_others:\n"))
 	c, _, err := conf.Load(file, nil, nil)
 	require.NoError(t, err)
-	api := &API{Parent: &testParent{conf: c}, GB28181Server: bindingGBServer{}}
+	api := &API{Parent: &bindingTestParent{conf: c}, GB28181Server: bindingGBServer{}}
 	w := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(w)
 	ctx.Request = httptest.NewRequest("GET", "/v3/gb28181/channels/list", nil)

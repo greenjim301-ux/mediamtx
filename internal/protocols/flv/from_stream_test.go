@@ -74,7 +74,7 @@ func initStream(t *testing.T, medias []*description.Media) (*stream.SubStream, *
 	strm := &stream.Stream{
 		OrigDesc:          &description.Session{Medias: medias},
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1450,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()

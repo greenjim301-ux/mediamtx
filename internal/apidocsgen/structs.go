@@ -136,6 +136,10 @@ var structs = []struct {
 		typ:          reflect.TypeOf(defs.APIPathReader{}),
 	},
 	{
+		externalName: "PathReaderList",
+		typ:          reflect.TypeOf(defs.APIPathReaderList{}),
+	},
+	{
 		externalName: "PathSource",
 		typ:          reflect.TypeOf(defs.APIPathSource{}),
 	},
@@ -597,8 +601,7 @@ func generateStructSchema(rt reflect.Type, descriptions map[string]string) (open
 		name, _, _ := strings.Cut(jsonTag, ",")
 		deprecated := field.Tag.Get("deprecated") == "true"
 
-		if name == "" || name == "-" || name == "pathDefaults" || name == "paths" ||
-			(strings.Contains(jsonTag, ",omitempty") && !deprecated) {
+		if name == "" || name == "-" || name == "pathDefaults" || name == "paths" {
 			continue
 		}
 

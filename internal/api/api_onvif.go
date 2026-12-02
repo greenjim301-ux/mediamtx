@@ -67,7 +67,7 @@ func (a *API) onONVIFPTZ(ctx *gin.Context) {
 		return
 	}
 
-	c := a.Parent.APIConfigSnapshot()
+	c := a.Parent.APIConfigUnredactedSnapshot()
 	pconf, ok := c.Paths[name]
 	if !ok {
 		a.writeError(ctx, http.StatusNotFound, fmt.Errorf("path '%s' not found", name))

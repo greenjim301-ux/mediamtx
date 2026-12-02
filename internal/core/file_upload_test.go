@@ -65,8 +65,8 @@ func TestUploadedSourceLifecycle(t *testing.T) {
 		}
 	})
 	postVideo(t, "files/uploaded", "../../demo.mp4", uploadFixture(t), false, 200)
-	require.Eventually(t, func() bool { return p.APIConfigSnapshot().Paths["files/uploaded"] != nil }, 3*time.Second, 20*time.Millisecond)
-	c := p.APIConfigSnapshot().Paths["files/uploaded"]
+	require.Eventually(t, func() bool { return p.APIConfigUnredactedSnapshot().Paths["files/uploaded"] != nil }, 3*time.Second, 20*time.Millisecond)
+	c := p.APIConfigUnredactedSnapshot().Paths["files/uploaded"]
 	require.Equal(t, "demo.mp4", c.FileUploadOriginalName)
 	path, err := fileurl.Path(c.Source)
 	require.NoError(t, err)
@@ -77,14 +77,14 @@ func TestUploadedSourceLifecycle(t *testing.T) {
 	require.Len(t, uploadFiles(t, p), 1)
 	// Directory changes apply only to subsequent uploads; old ownership remains recorded.
 	managementRequest(t, `{"action":"storage","global":{"apiFileUploadDirectory":"new uploads","apiFileUploadMaxSize":"1G"}}`, 200)
-	require.Eventually(t, func() bool { return p.APIConfigSnapshot().APIFileUploadDirectory == "new uploads" }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return p.APIConfigUnredactedSnapshot().APIFileUploadDirectory == "new uploads" }, 3*time.Second, 20*time.Millisecond)
 	require.FileExists(t, path)
 	configPath := p.confPath
 	p.Close()
 	p = nil
 	p, ok = New([]string{configPath})
 	require.True(t, ok)
-	require.Equal(t, c.FileUploadDirectory, p.APIConfigSnapshot().Paths["files/uploaded"].FileUploadDirectory)
+	require.Equal(t, c.FileUploadDirectory, p.APIConfigUnredactedSnapshot().Paths["files/uploaded"].FileUploadDirectory)
 	managementRequest(t, `{"action":"delete","name":"files/uploaded"}`, 200)
 	require.NoFileExists(t, path)
 	onDisk, _, err := conf.Load(configPath, nil, nil)
@@ -112,7 +112,7 @@ func TestManagementPreservesLegacyBooleans(t *testing.T) {
 	managementRequest(t, `{"action":"delete","name":"files/legacy"}`, 200)
 	managementRequest(t, `{"action":"global","global":{"gb28181Realm":"4401000000"}}`, 200)
 	require.Eventually(t, func() bool {
-		return p.APIConfigSnapshot().GB28181Realm == "4401000000"
+		return p.APIConfigUnredactedSnapshot().GB28181Realm == "4401000000"
 	}, 3*time.Second, 20*time.Millisecond)
 	onDisk, _, err := conf.Load(p.confPath, nil, nil)
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestManagementFullDefaultConfiguration(t *testing.T) {
 	managementRequest(t, `{"action":"delete","name":"camera/default-config"}`, 200)
 	managementRequest(t, `{"action":"global","global":{"gb28181MediaPortRange":[31000,31999]}}`, 200)
 	require.Eventually(t, func() bool {
-		return p.APIConfigSnapshot().GB28181MediaPortRange[0] == 31000
+		return p.APIConfigUnredactedSnapshot().GB28181MediaPortRange[0] == 31000
 	}, 3*time.Second, 20*time.Millisecond)
 	onDisk, _, err := conf.Load(p.confPath, nil, nil)
 	require.NoError(t, err)
@@ -193,7 +193,7 @@ func TestFailedUploadsCleanUp(t *testing.T) {
 			after, err := os.ReadFile(p.confPath)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
-			require.NotContains(t, p.APIConfigSnapshot().Paths, "files/failed")
+			require.NotContains(t, p.APIConfigUnredactedSnapshot().Paths, "files/failed")
 		})
 	}
 }
@@ -206,7 +206,7 @@ func TestReadOnlyConfigUploadCleanup(t *testing.T) {
 	defer os.Chmod(p.confPath, 0600)
 	postVideo(t, "files/failed", "test.mp4", uploadFixture(t), false, 400)
 	require.Empty(t, uploadFiles(t, p))
-	require.NotContains(t, p.APIConfigSnapshot().Paths, "files/failed")
+	require.NotContains(t, p.APIConfigUnredactedSnapshot().Paths, "files/failed")
 }
 
 func TestUploadDeletionProtectsOtherFiles(t *testing.T) {
@@ -214,19 +214,19 @@ func TestUploadDeletionProtectsOtherFiles(t *testing.T) {
 	require.True(t, ok)
 	defer p.Close()
 	postVideo(t, "files/owned", "test.mp4", uploadFixture(t), false, 200)
-	require.Eventually(t, func() bool { return p.APIConfigSnapshot().Paths["files/owned"] != nil }, 3*time.Second, 20*time.Millisecond)
-	source := p.APIConfigSnapshot().Paths["files/owned"].Source
+	require.Eventually(t, func() bool { return p.APIConfigUnredactedSnapshot().Paths["files/owned"] != nil }, 3*time.Second, 20*time.Millisecond)
+	source := p.APIConfigUnredactedSnapshot().Paths["files/owned"].Source
 	path, err := fileurl.Path(source)
 	require.NoError(t, err)
 	b, err := json.Marshal(map[string]any{"action": "add", "name": "files/shared", "path": map[string]any{"source": source}})
 	require.NoError(t, err)
 	managementRequest(t, string(b), 200)
-	require.Eventually(t, func() bool { return p.APIConfigSnapshot().Paths["files/shared"] != nil }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return p.APIConfigUnredactedSnapshot().Paths["files/shared"] != nil }, 3*time.Second, 20*time.Millisecond)
 	managementRequest(t, `{"action":"delete","name":"files/owned"}`, 400)
 	require.FileExists(t, path)
 	managementRequest(t, `{"action":"delete","name":"files/shared"}`, 200)
 	require.FileExists(t, path, "manual file sources do not own their files")
-	require.Eventually(t, func() bool { return p.APIConfigSnapshot().Paths["files/shared"] == nil }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return p.APIConfigUnredactedSnapshot().Paths["files/shared"] == nil }, 3*time.Second, 20*time.Millisecond)
 	outside := filepath.Join(t.TempDir(), "outside.mp4")
 	require.NoError(t, os.WriteFile(outside, []byte("keep"), 0600))
 	require.NoError(t, os.Remove(path))
@@ -235,7 +235,7 @@ func TestUploadDeletionProtectsOtherFiles(t *testing.T) {
 	content, err := os.ReadFile(outside)
 	require.NoError(t, err)
 	require.Equal(t, "keep", string(content))
-	require.Contains(t, p.APIConfigSnapshot().Paths, "files/owned")
+	require.Contains(t, p.APIConfigUnredactedSnapshot().Paths, "files/owned")
 }
 
 func TestCanceledUploadCleansUp(t *testing.T) {
@@ -258,7 +258,7 @@ func TestCanceledUploadCleansUp(t *testing.T) {
 		t.Fatal("canceled upload did not stop")
 	}
 	require.Empty(t, uploadFiles(t, p))
-	require.NotContains(t, p.APIConfigSnapshot().Paths, "files/canceled")
+	require.NotContains(t, p.APIConfigUnredactedSnapshot().Paths, "files/canceled")
 }
 
 func TestStreamingUploadRefreshesReadDeadline(t *testing.T) {

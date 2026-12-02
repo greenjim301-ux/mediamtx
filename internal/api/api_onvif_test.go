@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"bytes"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/bluenviron/mediamtx/internal/api"
 	"github.com/bluenviron/mediamtx/internal/conf"
 	"github.com/bluenviron/mediamtx/internal/test"
 )
@@ -90,23 +91,23 @@ func TestAPIOnvifProbeAndPTZ(t *testing.T) {
 		"    onvifProfileToken: Profile_Main\n"+
 		"    onvifPTZURL: "+onvifServer.URL+"/onvif/ptz\n")
 
-	api := API{
+	a := api.API{
 		Address:      "localhost:9997",
 		ReadTimeout:  conf.Duration(10 * time.Second),
 		WriteTimeout: conf.Duration(10 * time.Second),
 		AuthManager:  test.NilAuthManager,
 		Parent:       &testParent{conf: cnf},
 	}
-	err := api.Initialize()
+	err := a.Initialize()
 	require.NoError(t, err)
-	defer api.Close()
+	defer a.Close()
 
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	hc := &http.Client{Transport: tr}
 
 	// 1. Test POST /v3/onvif/probe
-	probeReq := ONVIFProbeRequest{
+	probeReq := api.ONVIFProbeRequest{
 		IP:   hostPort,
 		User: "admin",
 		Pass: "pass",
@@ -127,7 +128,7 @@ func TestAPIOnvifProbeAndPTZ(t *testing.T) {
 	require.Equal(t, "rtsp://admin:pass@192.168.1.50:554/live/ch0", probeRes["rtspUrl"])
 
 	// 2. Test POST /v3/onvif/ptz/onvif_cam (ContinuousMove: up)
-	ptzReq := ONVIFPTZRequest{
+	ptzReq := api.ONVIFPTZRequest{
 		Command: "up",
 	}
 	ptzBody, _ := json.Marshal(ptzReq)
@@ -141,7 +142,7 @@ func TestAPIOnvifProbeAndPTZ(t *testing.T) {
 	require.Contains(t, lastPtzBody, `y="0.5000"`)
 
 	// 3. Test POST /v3/onvif/ptz/onvif_cam (Stop)
-	ptzStopReq := ONVIFPTZRequest{
+	ptzStopReq := api.ONVIFPTZRequest{
 		Command: "stop",
 	}
 	ptzStopBody, _ := json.Marshal(ptzStopReq)
