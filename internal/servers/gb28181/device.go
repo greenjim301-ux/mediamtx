@@ -105,7 +105,10 @@ func (d *device) setChannels(items []gb28181.CatalogItem) {
 			if item.Name != "" {
 				d.name = item.Name
 			}
-			continue
+			// Standalone cameras (type 131/132) share their device ID with their video channel.
+			if !isCameraID(item.DeviceID) {
+				continue
+			}
 		}
 
 		d.channels[item.DeviceID] = &channel{
@@ -182,5 +185,18 @@ func (c *channel) apiItem(pathTemplate string) *defs.APIGB28181Channel {
 		Longitude:    c.item.Longitude,
 		Latitude:     c.item.Latitude,
 		Path:         pathName(pathTemplate, c.item.DeviceID),
+	}
+}
+
+// isCameraID reports whether a 20-digit GB28181 ID represents a camera (type 131 or 132).
+func isCameraID(id string) bool {
+	if len(id) != 20 {
+		return false
+	}
+	switch id[10:13] {
+	case "131", "132":
+		return true
+	default:
+		return false
 	}
 }

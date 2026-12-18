@@ -780,3 +780,27 @@ func TestDefaultIP(t *testing.T) {
 	require.NotEmpty(t, ip)
 	require.NotNil(t, net.ParseIP(ip))
 }
+
+func TestDeviceSetChannelsSelf(t *testing.T) {
+	cam := &device{id: "35020000001320000008"}
+	cam.initialize()
+	cam.setChannels([]gb28181.CatalogItem{
+		{DeviceID: "35020000001320000008", Name: "大华1", Status: "ON"},
+	})
+	require.Equal(t, "大华1", cam.name)
+	ch, ok := cam.getChannel("35020000001320000008")
+	require.True(t, ok)
+	require.Equal(t, "大华1", ch.item.Name)
+
+	dvr := &device{id: "35020000001110000001"}
+	dvr.initialize()
+	dvr.setChannels([]gb28181.CatalogItem{
+		{DeviceID: "35020000001110000001", Name: "My DVR", Status: "ON"},
+		{DeviceID: "35020000001320000002", Name: "走廊", Status: "ON"},
+	})
+	require.Equal(t, "My DVR", dvr.name)
+	_, ok = dvr.getChannel("35020000001110000001")
+	require.False(t, ok)
+	_, ok = dvr.getChannel("35020000001320000002")
+	require.True(t, ok)
+}
