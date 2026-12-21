@@ -9,9 +9,8 @@ import {
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
-  authHeaders,
   gb28181ChannelRecords,
-  previewURL,
+  previewWSURL,
   type Channel,
   type GB28181RecordItem,
 } from "@/lib/api";
@@ -255,11 +254,10 @@ export function GB28181PlaybackDialog({
       }
       try {
         player = lib.createPlayer(
-          { type: "flv", url: previewURL(playbackPath), isLive: false },
+          { type: "flv", url: previewWSURL(playbackPath), isLive: false },
           {
             enableWorker: false,
             enableStashBuffer: true,
-            headers: authHeaders(),
           },
         );
         player.on(lib.Events.ERROR, (...args) => {

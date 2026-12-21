@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"io"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/mediamtx/internal/auth"
@@ -148,4 +150,86 @@ func TestServerRead(t *testing.T) {
 
 		})
 	}
+}
+
+func TestServerReadWebSocket(t *testing.T) {
+	medias := []*description.Media{{
+		Formats: []format.Format{test.FormatH264},
+	}}
+
+	strm := &stream.Stream{
+		OrigDesc:          &description.Session{Medias: medias},
+		WriteQueueSize:    512,
+		UDPMaxPayloadSize: 1450,
+		Parent:            test.NilLogger,
+	}
+	err := strm.Initialize()
+	require.NoError(t, err)
+
+	subStream := &stream.SubStream{Stream: strm}
+	err = subStream.Initialize()
+	require.NoError(t, err)
+
+	pa := &dummyPath{}
+
+	pathManager := &dummyPathManager{
+		addReaderImpl: func(req defs.PathAddReaderReq) (*defs.PathAddReaderRes, error) {
+			require.NotNil(t, req.AccessRequest.Credentials)
+			require.Equal(t, "alice", req.AccessRequest.Credentials.User)
+			require.Equal(t, "secret", req.AccessRequest.Credentials.Pass)
+			require.Empty(t, req.AccessRequest.Query)
+			return &defs.PathAddReaderRes{Path: pa, Stream: strm, AuthRes: &auth.Result{}}, nil
+		},
+	}
+
+	s := &Server{
+		Address:         "127.0.0.1:9603",
+		Encryption:      false,
+		AllowOrigins:    []string{"*"},
+		ReadTimeout:     conf.Duration(10 * time.Second),
+		WriteTimeout:    conf.Duration(10 * time.Second),
+		ExternalCmdPool: &externalcmd.Pool{},
+		PathManager:     pathManager,
+		Parent:          &test.ServerParent{},
+	}
+	err = s.Initialize()
+	require.NoError(t, err)
+	defer s.Close()
+
+	u := url.URL{
+		Scheme:   "ws",
+		Host:     "127.0.0.1:9603",
+		Path:     "/teststream.flv",
+		RawQuery: url.Values{"authorization": {"Bearer alice:secret"}}.Encode(),
+	}
+	conn, res, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Equal(t, http.StatusSwitchingProtocols, res.StatusCode)
+
+	err = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	require.NoError(t, err)
+
+	msgType, header, err := conn.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, msgType)
+	require.Len(t, header, 13)
+	require.Equal(t, []byte("FLV"), header[:3])
+
+	// a non-IDR frame before any IDR must not produce a tag
+	subStream.WriteUnit(medias[0], medias[0].Formats[0], &unit.Unit{
+		PTS:     0,
+		Payload: unit.PayloadH264{{0x61, 0x00}},
+	})
+
+	subStream.WriteUnit(medias[0], medias[0].Formats[0], &unit.Unit{
+		PTS:     90000,
+		Payload: unit.PayloadH264{{0x65, 0x00}},
+	})
+
+	msgType, tag, err := conn.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, msgType)
+	require.Greater(t, len(tag), 11)
+	require.Equal(t, byte(9), tag[0]) // video tag
 }

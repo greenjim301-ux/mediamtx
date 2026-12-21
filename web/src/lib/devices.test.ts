@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { classify, classifyChannel, channelPreviewAction } from "./devices";
-import { fileSource, hideCredentials, previewURL } from "./api";
+import { fileSource, hideCredentials, previewURL, previewWSURL } from "./api";
 describe("GB device classification", () => {
   it("identifies cameras using the type code, never every catalog node", () => {
     expect(classify("34020000001320000001").kind).toBe("camera");
@@ -29,6 +29,9 @@ describe("source URLs", () => {
     );
     expect(previewURL("files/test video")).toBe(
       "/v3/preview/files/test%20video.flv",
+    );
+    expect(previewWSURL("files/test video")).toBe(
+      "ws://localhost/v3/preview/files/test%20video.flv",
     );
   });
 });

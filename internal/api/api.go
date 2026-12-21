@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/google/uuid"
 
 	"github.com/bluenviron/mediamtx/internal/auth"
@@ -380,6 +381,15 @@ func (a *API) middlewarePreflightRequests(ctx *gin.Context) {
 func (a *API) middlewareAuth(ctx *gin.Context) {
 	if ctx.Request.Method == http.MethodGet && (ctx.Request.URL.Path == "/" || ctx.Request.URL.Path == "/admin" || strings.HasPrefix(ctx.Request.URL.Path, "/admin/")) {
 		return
+	}
+	if strings.HasPrefix(ctx.Request.URL.Path, "/v3/preview/") &&
+		websocket.IsWebSocketUpgrade(ctx.Request) &&
+		ctx.Request.Header.Get("Authorization") == "" {
+		if q := ctx.Request.URL.Query(); q.Get("authorization") != "" {
+			ctx.Request.Header.Set("Authorization", q.Get("authorization"))
+			q.Del("authorization")
+			ctx.Request.URL.RawQuery = q.Encode()
+		}
 	}
 	creds := &auth.Credentials{}
 	creds.FromHTTP(ctx.Request)

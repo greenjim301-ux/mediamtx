@@ -163,6 +163,18 @@ export function previewURL(name: string) {
     "/v3/preview/" + name.split("/").map(encodeURIComponent).join("/") + ".flv"
   );
 }
+export function previewWSURL(name: string) {
+  const path = previewURL(name);
+  const proto =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "wss:"
+      : "ws:";
+  const host =
+    typeof window !== "undefined" ? window.location.host : "localhost";
+  const url = `${proto}//${host}${path}`;
+  if (!authorization) return url;
+  return `${url}?authorization=${encodeURIComponent(authorization)}`;
+}
 export function fileSource(path: string) {
   if (path.startsWith("file://")) return path;
   if (!path.startsWith("/"))

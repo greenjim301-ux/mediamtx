@@ -1,6 +1,8 @@
 package httpp
 
 import (
+	"bufio"
+	"net"
 	"net/http"
 	"time"
 )
@@ -55,4 +57,9 @@ func (w *writeTimeoutWriter) Flush() {
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (w *writeTimeoutWriter) Unwrap() http.ResponseWriter {
 	return w.w
+}
+
+// Hijack lets WebSocket upgraders take over the underlying connection.
+func (w *writeTimeoutWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.rc.Hijack()
 }

@@ -18,7 +18,7 @@ import {
   DialogDescription,
 } from "./ui/dialog";
 import { Button } from "./ui/button";
-import { authHeaders, onvifPTZ, previewURL } from "@/lib/api";
+import { onvifPTZ, previewWSURL } from "@/lib/api";
 
 interface Player {
   attachMediaElement(v: HTMLVideoElement): void;
@@ -159,12 +159,11 @@ export function Preview({
       }
       try {
         player = lib.createPlayer(
-          { type: "flv", url: previewURL(path), isLive: true },
+          { type: "flv", url: previewWSURL(path), isLive: true },
           {
             enableWorker: false,
             enableStashBuffer: false,
             liveBufferLatencyChasing: true,
-            headers: authHeaders(),
           },
         );
         player.on(lib.Events.ERROR, (...args) => {

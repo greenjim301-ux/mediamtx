@@ -101,6 +101,7 @@ func (s *httpServer) onRequest(ctx *gin.Context) {
 	sx := &session{
 		remoteAddr:      httpp.RemoteAddr(ctx),
 		pathName:        pa,
+		writeTimeout:    time.Duration(s.writeTimeout),
 		externalCmdPool: s.externalCmdPool,
 		pathManager:     s.pathManager,
 		parent:          s.parent,

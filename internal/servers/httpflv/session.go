@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/defs"
@@ -36,9 +37,31 @@ func (f flushWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+var wsUpgrader = websocket.Upgrader{
+	// Origin validation is handled by httpp.Server's handlerOrigin middleware.
+	CheckOrigin: func(_ *http.Request) bool { return true },
+}
+
+type wsWriter struct {
+	conn         *websocket.Conn
+	writeTimeout time.Duration
+}
+
+func (w wsWriter) Write(p []byte) (int, error) {
+	if w.writeTimeout > 0 {
+		w.conn.SetWriteDeadline(time.Now().Add(w.writeTimeout)) //nolint:errcheck
+	}
+	err := w.conn.WriteMessage(websocket.BinaryMessage, p)
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 type session struct {
 	remoteAddr      string
 	pathName        string
+	writeTimeout    time.Duration
 	externalCmdPool *externalcmd.Pool
 	pathManager     serverPathManager
 	parent          *Server
@@ -60,15 +83,30 @@ func (s *session) run(ctx *gin.Context) {
 }
 
 func (s *session) runInner(ctx *gin.Context) error {
+	isWS := websocket.IsWebSocketUpgrade(ctx.Request)
 	ip, _, _ := net.SplitHostPort(s.remoteAddr)
 	creds := &auth.Credentials{}
-	creds.FromHTTP(ctx.Request)
+	rawQuery := ctx.Request.URL.RawQuery
+
+	if isWS && ctx.Request.Header.Get("Authorization") == "" {
+		if q := ctx.Request.URL.Query(); q.Get("authorization") != "" {
+			reqCopy := ctx.Request.Clone(ctx.Request.Context())
+			reqCopy.Header.Set("Authorization", q.Get("authorization"))
+			q.Del("authorization")
+			rawQuery = q.Encode()
+			creds.FromHTTP(reqCopy)
+		} else {
+			creds.FromHTTP(ctx.Request)
+		}
+	} else {
+		creds.FromHTTP(ctx.Request)
+	}
 
 	res, err := s.pathManager.AddReader(defs.PathAddReaderReq{
 		Author: s,
 		AccessRequest: defs.PathAccessRequest{
 			Name:                 s.pathName,
-			Query:                ctx.Request.URL.RawQuery,
+			Query:                rawQuery,
 			UserAgent:            ctx.Request.UserAgent(),
 			Proto:                auth.ProtocolHTTPFLV,
 			ID:                   &s.uuid,
@@ -106,9 +144,34 @@ func (s *session) runInner(ctx *gin.Context) error {
 		return err
 	}
 
-	ctx.Header("Content-Type", "video/x-flv")
-	ctx.Header("Cache-Control", "no-cache")
-	ctx.Writer.WriteHeader(http.StatusOK)
+	var wsClosed chan struct{}
+	if isWS {
+		var conn *websocket.Conn
+		conn, err = wsUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+
+		w.W = wsWriter{
+			conn:         conn,
+			writeTimeout: s.writeTimeout,
+		}
+
+		wsClosed = make(chan struct{})
+		go func() {
+			defer close(wsClosed)
+			for {
+				if _, _, readErr := conn.ReadMessage(); readErr != nil {
+					return
+				}
+			}
+		}()
+	} else {
+		ctx.Header("Content-Type", "video/x-flv")
+		ctx.Header("Cache-Control", "no-cache")
+		ctx.Writer.WriteHeader(http.StatusOK)
+	}
 
 	err = w.WriteHeader()
 	if err != nil {
@@ -123,7 +186,7 @@ func (s *session) runInner(ctx *gin.Context) error {
 		Conf:            res.Path.SafeConf(),
 		ExternalCmdEnv:  res.Path.ExternalCmdEnv(),
 		Reader:          *s.APIReaderDescribe(),
-		Query:           ctx.Request.URL.RawQuery,
+		Query:           rawQuery,
 	})
 	defer onUnreadHook()
 
@@ -140,6 +203,9 @@ func (s *session) runInner(ctx *gin.Context) error {
 	select {
 	case <-authExpired:
 		return fmt.Errorf("authentication expired")
+
+	case <-wsClosed:
+		return fmt.Errorf("closed by client")
 
 	case <-ctx.Request.Context().Done():
 		return fmt.Errorf("closed by client")

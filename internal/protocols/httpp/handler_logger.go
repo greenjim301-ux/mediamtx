@@ -1,8 +1,10 @@
 package httpp
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
+	"net"
 	"net/http"
 
 	"github.com/bluenviron/mediamtx/internal/logger"
@@ -70,6 +72,14 @@ func (w *responseRecorder) Flush() {
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (w *responseRecorder) Unwrap() http.ResponseWriter {
 	return w.w
+}
+
+// Hijack lets WebSocket upgraders take over the underlying connection.
+func (w *responseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if w.status == 0 {
+		w.status = http.StatusSwitchingProtocols
+	}
+	return http.NewResponseController(w.w).Hijack()
 }
 
 // log requests and responses.
