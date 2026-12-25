@@ -21,8 +21,6 @@ func (nilParent) SetReady(defs.PathSourceStaticSetReadyReq) defs.PathSourceStati
 	return defs.PathSourceStaticSetReadyRes{}
 }
 
-func (nilParent) SetNotReady(defs.PathSourceStaticSetNotReadyReq) {}
-
 func packHeader() []byte {
 	return []byte{
 		0x00, 0x00, 0x01, 0xBA,

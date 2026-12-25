@@ -103,14 +103,10 @@ type API struct {
 	Parent         apiParent
 
 	httpServer *httpp.Server
-	ctx        context.Context
-	ctxCancel  func()
 }
 
 // Initialize initializes API.
 func (a *API) Initialize() error {
-	a.ctx, a.ctxCancel = context.WithCancel(context.Background())
-
 	router := gin.New()
 	router.SetTrustedProxies(a.TrustedProxies.ToTrustedProxies()) //nolint:errcheck
 	router.Use(a.middlewarePreflightRequests)
@@ -299,7 +295,6 @@ func (a *API) Initialize() error {
 	}
 	err := a.httpServer.Initialize()
 	if err != nil {
-		a.ctxCancel()
 		return err
 	}
 
@@ -314,11 +309,14 @@ func (a *API) Initialize() error {
 	return nil
 }
 
+// HTTPHandler returns the HTTP handler for a mounted listener.
+func (a *API) HTTPHandler() http.Handler {
+	return a.httpServer.HTTPHandler()
+}
+
 // Close closes the API.
 func (a *API) Close() {
 	a.Log(logger.Info, "closing")
-
-	a.ctxCancel()
 
 	a.httpServer.Close()
 
@@ -349,8 +347,9 @@ func (a *API) writeError(ctx *gin.Context, status int, err error) {
 func (a *API) writeConfigWriteError(ctx *gin.Context, err error) {
 	switch {
 	case errors.Is(err, context.Canceled):
-		a.writeError(ctx, http.StatusServiceUnavailable, fmt.Errorf("API is closing, retry"))
-	case errors.Is(err, conf.ErrPathNotFound):
+		a.writeError(ctx, http.StatusServiceUnavailable, err)
+	case errors.Is(err, conf.ErrPathNotFound),
+		errors.Is(err, conf.ErrAuthInternalUserNotFound):
 		a.writeError(ctx, http.StatusNotFound, err)
 	default:
 		a.writeError(ctx, http.StatusBadRequest, err)

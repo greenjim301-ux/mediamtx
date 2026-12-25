@@ -41,7 +41,6 @@ const (
 type parent interface {
 	logger.Writer
 	SetReady(req defs.PathSourceStaticSetReadyReq) defs.PathSourceStaticSetReadyRes
-	SetNotReady(req defs.PathSourceStaticSetNotReadyReq)
 }
 
 // Session is a media session with a GB28181 device.
@@ -228,8 +227,6 @@ func (s *Source) runReader(sess Session) error {
 	if res.Err != nil {
 		return res.Err
 	}
-
-	defer s.Parent.SetNotReady(defs.PathSourceStaticSetNotReadyReq{})
 
 	subStream = res.SubStream
 

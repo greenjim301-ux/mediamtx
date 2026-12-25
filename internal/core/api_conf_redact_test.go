@@ -181,14 +181,23 @@ authHTTPExclude:
 	require.Equal(t, "http://<redacted>:<redacted>@127.0.0.1:9120/auth", global["externalAuthenticationURL"])
 
 	configAPIRequest(t, hc, http.MethodPatch, "global/patch", map[string]any{
-		"externalAuthenticationURL": "http://<redacted>:<redacted>@127.0.0.1:9120/new-auth",
+		"externalAuthenticationURL": global["externalAuthenticationURL"],
+		"readTimeout":               "7s",
 	}, http.StatusOK)
-	expected := "http://authuser:authpass@127.0.0.1:9120/new-auth"
-	waitConfigAPIReload(t, p, hc, func(c *conf.Conf) bool { return c.AuthHTTPAddress == expected })
-	require.Equal(t, expected, *p.APIConfigUnredactedSnapshot().ExternalAuthenticationURL)
+	waitConfigAPIReload(t, p, hc, func(c *conf.Conf) bool { return c.ReadTimeout == conf.Duration(7*time.Second) })
+	require.Equal(t, "http://authuser:authpass@127.0.0.1:9120/auth",
+		*p.APIConfigUnredactedSnapshot().ExternalAuthenticationURL)
+
+	res := configAPIRequest(t, hc, http.MethodPatch, "global/patch", map[string]any{
+		"externalAuthenticationURL": "http://<redacted>:<redacted>@127.0.0.1:9120/new-auth",
+	}, http.StatusBadRequest)
+	require.Contains(t, res["error"], "'authHTTPAddress' cannot contain \"<redacted>\"")
 }
 
 func TestAPIConfigRedactedSecretsRoundTrip(t *testing.T) {
+	const rtmpDest = "rtmp://pubuser:pubpass@host/app#pub%23key"
+	const rtmpSource = "rtmps://host/app#pull%23key"
+
 	p, hc := newConfigAPI(t, "hlsCDNSecret: cdnsecret\n"+
 		"gb28181Password: gbsecret\n"+
 		"authHTTPAddress: http://authuser:authpass@127.0.0.1:9120/auth\n"+
@@ -208,8 +217,14 @@ func TestAPIConfigRedactedSecretsRoundTrip(t *testing.T) {
 		"    sourceOnDemand: yes\n"+
 		"    whepBearerToken: wheptoken\n"+
 		"    forward:\n"+
-		"      - dest: rtmp://pubuser:pubpass@host/app\n"+
+		"      - dest: "+rtmpDest+"\n"+
 		"        whipBearerToken: whiptoken\n"+
+		"  rtmpcam:\n"+
+		"    source: "+rtmpSource+"\n"+
+		"    sourceOnDemand: yes\n"+
+		"  hlscam:\n"+
+		"    source: hlss://host/live.m3u8#fragment\n"+
+		"    sourceOnDemand: yes\n"+
 		"  srtcam:\n"+
 		"    source: srt://127.0.0.1:9000?streamid=read:cam:user:pass&passphrase=secret1234&latency=200\n"+
 		"    sourceOnDemand: yes\n"+
@@ -228,7 +243,33 @@ func TestAPIConfigRedactedSecretsRoundTrip(t *testing.T) {
 	require.Equal(t, "rtsp://<redacted>:<redacted>@127.0.0.1:8554/stream", path["source"])
 	require.Equal(t, "<redacted>", path["onvifPass"])
 	require.Equal(t, "<redacted>", path["whepBearerToken"])
-	require.Equal(t, "rtmp://<redacted>:<redacted>@host/app", path["forward"].([]any)[0].(map[string]any)["dest"])
+	require.Equal(t, "rtmp://<redacted>:<redacted>@host/app#<redacted>",
+		path["forward"].([]any)[0].(map[string]any)["dest"])
+
+	rtmpPath := configAPIRequest(t, hc, http.MethodGet, "paths/get/rtmpcam", nil, http.StatusOK)
+	require.Equal(t, "rtmps://host/app#<redacted>", rtmpPath["source"])
+	rtmpPath["maxReaders"] = 1
+	configAPIRequest(t, hc, http.MethodPatch, "paths/patch/rtmpcam", rtmpPath, http.StatusOK)
+	waitConfigAPIReload(t, p, hc, func(c *conf.Conf) bool { return c.Paths["rtmpcam"].MaxReaders == 1 })
+	require.Equal(t, rtmpSource, p.APIConfigUnredactedSnapshot().Paths["rtmpcam"].Source)
+
+	for _, source := range []string{
+		"rtmps://other-host/app#<redacted>",
+		"rtmps://host:9999/app#<redacted>",
+		"rtmps://host/app#%3Credacted%3E",
+	} {
+		res := configAPIRequest(t, hc, http.MethodPatch, "paths/patch/rtmpcam", map[string]any{
+			"source": source,
+		}, http.StatusBadRequest)
+		require.Contains(t, res["error"], "'source' cannot contain \"<redacted>\"")
+		require.Equal(t, rtmpSource, p.APIConfigUnredactedSnapshot().Paths["rtmpcam"].Source)
+	}
+
+	const newRTMPSource = "rtmps://other-host/app#new%23key"
+	configAPIRequest(t, hc, http.MethodPatch, "paths/patch/rtmpcam", map[string]any{
+		"source": newRTMPSource,
+	}, http.StatusOK)
+	waitConfigAPIReload(t, p, hc, func(c *conf.Conf) bool { return c.Paths["rtmpcam"].Source == newRTMPSource })
 
 	require.Equal(t, "cdnsecret", p.APIConfigUnredactedSnapshot().HLSCDNSecret)
 	require.Equal(t, "gbsecret", p.APIConfigUnredactedSnapshot().GB28181Password)
@@ -252,8 +293,16 @@ func TestAPIConfigRedactedSecretsRoundTrip(t *testing.T) {
 	require.Equal(t, "rtsp://camuser:campass@127.0.0.1:8554/stream", cam.Source)
 	require.Equal(t, "onvifpass", cam.ONVIFPass)
 	require.Equal(t, "wheptoken", cam.WHEPBearerToken)
-	require.Equal(t, "rtmp://pubuser:pubpass@host/app", cam.Forward[0].Dest)
+	require.Equal(t, rtmpDest, cam.Forward[0].Dest)
 	require.Equal(t, "whiptoken", cam.Forward[0].WHIPBearerToken)
+
+	res := configAPIRequest(t, hc, http.MethodPost, "paths/replace/cam", map[string]any{
+		"source": path["source"],
+		"forward": []map[string]any{{
+			"dest": "rtmps://pubuser:pubpass@host/app#<redacted>",
+		}},
+	}, http.StatusBadRequest)
+	require.Contains(t, res["error"], "'dest' cannot contain \"<redacted>\"")
 
 	path["maxReaders"] = 2
 	configAPIRequest(t, hc, http.MethodPost, "paths/replace/cam", path, http.StatusOK)
@@ -262,8 +311,13 @@ func TestAPIConfigRedactedSecretsRoundTrip(t *testing.T) {
 	require.Equal(t, "rtsp://camuser:campass@127.0.0.1:8554/stream", cam.Source)
 	require.Equal(t, "onvifpass", cam.ONVIFPass)
 	require.Equal(t, "wheptoken", cam.WHEPBearerToken)
-	require.Equal(t, "rtmp://pubuser:pubpass@host/app", cam.Forward[0].Dest)
+	require.Equal(t, rtmpDest, cam.Forward[0].Dest)
 	require.Equal(t, "whiptoken", cam.Forward[0].WHIPBearerToken)
+
+	res = configAPIRequest(t, hc, http.MethodPost, "paths/replace/hlscam", map[string]any{
+		"source": "rtmps://host/app#<redacted>",
+	}, http.StatusBadRequest)
+	require.Contains(t, res["error"], "'source' cannot contain \"<redacted>\"")
 
 	srtPath := configAPIRequest(t, hc, http.MethodGet, "paths/get/srtcam", nil, http.StatusOK)
 	require.Equal(t, "srt://127.0.0.1:9000?streamid=<redacted>&passphrase=<redacted>&latency=200", srtPath["source"])
@@ -311,13 +365,13 @@ func TestAPIConfigPathDefaultsInvalidURLsDoNotExposeCredentials(t *testing.T) {
 		"pathDefaults:\n  source: "+source+"\n  forward:\n  - dest: "+dest+"\n")
 
 	res := configAPIRequest(t, hc, http.MethodPatch, "path-defaults/patch", map[string]any{
-		"source": "rtsp://<redacted>:<redacted>@localhost:invalid/stream",
+		"source": "rtsp://camera:source-secret@localhost:invalid/stream",
 	}, http.StatusBadRequest)
 	require.Equal(t, "pathDefaults: 'source': not a valid URL", res["error"])
 
 	res = configAPIRequest(t, hc, http.MethodPatch, "path-defaults/patch", map[string]any{
 		"forward": []map[string]any{{
-			"dest": "rtmp://<redacted>:<redacted>@localhost:invalid/live",
+			"dest": "rtmp://publisher:forward-secret@localhost:invalid/live",
 		}},
 	}, http.StatusBadRequest)
 	require.Equal(t, "pathDefaults: invalid 'forward': entry 0: 'dest': not a valid URL", res["error"])

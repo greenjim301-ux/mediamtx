@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -206,7 +205,6 @@ func (s *testMoqServer) runSession(c *conn.Conn) {
 		if err != nil {
 			return err
 		}
-		defer setupWriter.Close() //nolint:errcheck
 
 		return setupWriter.WriteMessage(&controlmessage.Setup{})
 	})
@@ -220,15 +218,18 @@ func (s *testMoqServer) handleBidiStream(bidi *conn.ControlStream) error {
 		return err
 	}
 
-	if m, ok := msg.(*controlmessage.Publish); ok {
+	if m, isPublish := msg.(*controlmessage.Publish); isPublish {
 		switch m.TrackAlias {
 		case 0:
-			if m.TrackName != "catalog" {
-				return fmt.Errorf("unexpected catalog track name: %s", m.TrackName)
+			if m.TrackName != "catalog" || len(m.TrackProperties) != 0 {
+				return fmt.Errorf("unexpected catalog PUBLISH name or properties")
 			}
 		case 1:
-			if m.TrackName != "0" {
-				return fmt.Errorf("unexpected media track name: %s", m.TrackName)
+			if m.TrackName != "0" || len(m.TrackProperties) != 1 {
+				return fmt.Errorf("unexpected media PUBLISH name or properties")
+			}
+			if timescale, ok := m.TrackProperties[0].(*property.Timescale); !ok || *timescale != 90000 {
+				return fmt.Errorf("expected 90000 Hz Timescale on media track")
 			}
 		default:
 			return fmt.Errorf("unexpected track alias: %d", m.TrackAlias)
@@ -259,18 +260,26 @@ func (s *testMoqServer) handleUniStream(uni *conn.IncomingUniStream) error {
 	}
 
 	if isSubGroup {
-		sg, readErr := uni.ReadSubGroup()
+		h, readErr := uni.ReadSubGroupHeader()
 		if readErr != nil {
 			return readErr
 		}
 
-		if len(sg.Objects) == 0 {
+		objs, readErr := uni.ReadSubGroupObjects(h)
+		if readErr != nil {
+			return readErr
+		}
+
+		if len(objs) == 0 {
 			return fmt.Errorf("subgroup has no objects")
 		}
 
 		hasTS := false
 		var ptsValue int64
-		for _, pr := range sg.Objects[0].Properties {
+		for _, pr := range objs[0].Properties {
+			if _, ok := pr.(*property.Timescale); ok {
+				return fmt.Errorf("unexpected Timescale on object")
+			}
 			if ts, ok := pr.(*property.Timestamp); ok {
 				hasTS = true
 				ptsValue = int64(*ts)
@@ -279,8 +288,8 @@ func (s *testMoqServer) handleUniStream(uni *conn.IncomingUniStream) error {
 
 		select {
 		case s.received <- receivedTrack{
-			alias:    sg.Header.TrackAlias,
-			payload:  sg.Objects[0].Payload,
+			alias:    h.TrackAlias,
+			payload:  objs[0].Payload,
 			hasTS:    hasTS,
 			ptsValue: ptsValue,
 		}:
@@ -440,8 +449,10 @@ func TestDest(t *testing.T) {
 					switch rec.alias {
 					case 0:
 						var cat catalog.Catalog
-						require.NoError(t, json.Unmarshal(rec.payload, &cat))
+						require.NoError(t, cat.Unmarshal(rec.payload))
+						require.Equal(t, "draft-02", cat.Version)
 						require.Len(t, cat.Tracks, 1)
+						require.Equal(t, 200_000_000, cat.Tracks[0].Bitrate)
 						gotCatalog = true
 					case 1:
 						expected, err := mediacommonh264.AVCC{test.FormatH264.SPS, test.FormatH264.PPS, {5, 1}}.Marshal()

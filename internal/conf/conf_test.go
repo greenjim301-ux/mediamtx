@@ -164,7 +164,7 @@ func TestConfFromFile(t *testing.T) {
 		},
 		{
 			name:   "srt with placeholders",
-			source: "srt://$G1:$G2/$G3",
+			source: "srt://$G1:$G2?streamid=$G3",
 		},
 		{
 			name:   "whep with placeholders",
@@ -883,7 +883,7 @@ func TestConfErrors(t *testing.T) {
 			"fallback with username",
 			"paths:\n" +
 				"  my_path:\n" +
-				"    fallback: rtsp://user@localhost/other",
+				"    fallback: rtsp://user:pass@localhost/other",
 			`'fallback': RTSP redirect URLs must not contain a username or password`,
 		},
 		{
@@ -900,7 +900,7 @@ func TestConfErrors(t *testing.T) {
 				"  my_path:\n" +
 				"    source: redirect\n" +
 				"    sourceRedirect: RtSpS://localhost/other",
-			`'sourceRedirect': RTSP redirect URLs must have a lowercase scheme`,
+			`'sourceRedirect': not a valid RTSP URL`,
 		},
 		{
 			"invalid source redirect takes precedence over wrong source type",
@@ -1304,7 +1304,7 @@ func TestConfErrors(t *testing.T) {
 			"paths:\n" +
 				"  mypath:\n" +
 				"    source: rtmp://$G1:$G2@\n",
-			"'source': not a valid URL",
+			"'source': hostname is empty",
 		},
 		{
 			"rtsp source username without password",
@@ -1328,6 +1328,37 @@ func TestConfErrors(t *testing.T) {
 				"    source: rtmp://user@localhost/stream\n",
 			"'source': username was provided but password is missing; " +
 				"if the password is intentionally empty, use 'user:@host'",
+		},
+		{
+			"whep source missing hostname",
+			"paths:\n" +
+				"  mypath:\n" +
+				"    source: whep:///stream\n",
+			"'source': missing hostname",
+		},
+		{
+			"wheps source username without password",
+			"paths:\n" +
+				"  mypath:\n" +
+				"    source: wheps://user@localhost/stream\n",
+			"'source': username was provided but password is missing; " +
+				"if the password is intentionally empty, use 'user:@host'",
+		},
+		{
+			"whip forward destination missing hostname",
+			"paths:\n" +
+				"  mypath:\n" +
+				"    forward:\n" +
+				"    - dest: whip:///stream\n",
+			"invalid 'forward': entry 0: 'dest': missing hostname",
+		},
+		{
+			"whips forward destination password without username",
+			"paths:\n" +
+				"  mypath:\n" +
+				"    forward:\n" +
+				"    - dest: whips://:pass@localhost/stream\n",
+			"invalid 'forward': entry 0: 'dest': password was provided but username is missing",
 		},
 		{
 			"forward destination username without password",
@@ -1367,6 +1398,17 @@ func TestConfErrors(t *testing.T) {
 			"",
 		},
 		{
+			"valid tunneled rtsp forward destinations",
+			"paths:\n" +
+				"  mypath:\n" +
+				"    forward:\n" +
+				"    - dest: rtsp+http://localhost/$MTX_PATH\n" +
+				"    - dest: rtsps+http://localhost/$MTX_PATH\n" +
+				"    - dest: rtsp+ws://localhost/$MTX_PATH\n" +
+				"    - dest: rtsps+ws://localhost/$MTX_PATH\n",
+			"",
+		},
+		{
 			"valid rtmp forward destination with path placeholder",
 			"paths:\n" +
 				"  mypath:\n" +
@@ -1380,8 +1422,7 @@ func TestConfErrors(t *testing.T) {
 				"  mypath:\n" +
 				"    forward:\n" +
 				"    - dest: RTMP://localhost/live\n",
-			"invalid 'forward': entry 0: unsupported scheme 'rtmp', supported ones are " +
-				"rtmp, rtmps, rtsp, rtsps, srt, moqt, whip and whips",
+			"invalid 'forward': entry 0: unsupported scheme in dest",
 		},
 		{
 			"invalid forward destination",
@@ -1389,8 +1430,7 @@ func TestConfErrors(t *testing.T) {
 				"  mypath:\n" +
 				"    forward:\n" +
 				"    - dest: http://localhost/stream\n",
-			"invalid 'forward': entry 0: unsupported scheme 'http', supported ones are " +
-				"rtmp, rtmps, rtsp, rtsps, srt, moqt, whip and whips",
+			"invalid 'forward': entry 0: unsupported scheme in dest",
 		},
 	} {
 		t.Run(ca.name, func(t *testing.T) {
@@ -1532,13 +1572,12 @@ func TestPathDefaultsValidation(t *testing.T) {
 		{
 			"invalid forwarding destination",
 			"pathDefaults:\n  forward:\n  - dest: rtmp://\n",
-			"pathDefaults: invalid 'forward': entry 0: 'dest': not a valid URL",
+			"pathDefaults: invalid 'forward': entry 0: 'dest': hostname is empty",
 		},
 		{
 			"forward destination with mixed-case scheme",
 			"pathDefaults:\n  forward:\n  - dest: SrT://localhost:9000\n",
-			"pathDefaults: invalid 'forward': entry 0: unsupported scheme 'srt', supported ones are " +
-				"rtmp, rtmps, rtsp, rtsps, srt, moqt, whip and whips",
+			"pathDefaults: invalid 'forward': entry 0: unsupported scheme in dest",
 		},
 		{
 			"invalid always-available track",
@@ -1651,6 +1690,155 @@ func TestAlwaysAvailableFileErrorMagicBytes(t *testing.T) {
 
 	_, _, err := conf.Load(tmpConf, nil, nil)
 	require.EqualError(t, err, "invalid 'alwaysAvailableFile': file is not MP4, magic bytes are [69 70 71 72]")
+}
+
+func TestUIDependencies(t *testing.T) {
+	for _, ca := range []struct {
+		name   string
+		config string
+		valid  bool
+	}{
+		{"UI disabled", "ui: false\n", true},
+		{"all missing", "ui: true\n", false},
+		{"API missing", "ui: true\npprof: true\nplayback: true\n", false},
+		{"PPROF missing", "ui: true\napi: true\nplayback: true\n", false},
+		{"playback missing", "ui: true\napi: true\npprof: true\n", false},
+		{"all enabled", "ui: true\napi: true\npprof: true\nplayback: true\n", true},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			_, _, err := conf.Load(createTempFile(t, []byte(ca.config)), nil, nil)
+			if ca.valid {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, "'ui' requires 'api', 'pprof' and 'playback' to be enabled")
+			}
+		})
+	}
+}
+
+func TestUILiveProtocol(t *testing.T) {
+	const uiEnabled = "ui: true\napi: true\npprof: true\nplayback: true\n"
+
+	for _, ca := range []struct {
+		name             string
+		config           string
+		disabledProtocol string
+	}{
+		{"default WebRTC disabled", uiEnabled + "webrtc: false\n", "webrtc"},
+		{"HLS disabled", uiEnabled + "uiLiveProtocol: hls\nhls: false\n", "hls"},
+		{"MoQ disabled", uiEnabled + "uiLiveProtocol: moq\nmoq: false\n", "moq"},
+		{"WebRTC enabled", uiEnabled + "hls: false\nmoq: false\n", ""},
+		{"HLS enabled", uiEnabled + "uiLiveProtocol: hls\nwebrtc: false\nmoq: false\n", ""},
+		{"MoQ enabled", uiEnabled + "uiLiveProtocol: moq\nhls: false\nwebrtc: false\n", ""},
+		{"HLS disabled by alias", uiEnabled + "uiLiveProtocol: hls\nhlsDisable: true\n", "hls"},
+		{"WebRTC disabled by alias", uiEnabled + "webrtcDisable: true\n", "webrtc"},
+		{"WebRTC enabled by alias", uiEnabled + "webrtc: false\nwebrtcDisable: false\n", ""},
+		{"UI disabled", "ui: false\nwebrtc: false\n", ""},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			_, _, err := conf.Load(createTempFile(t, []byte(ca.config)), nil, nil)
+			if ca.disabledProtocol != "" {
+				require.EqualError(t, err, "'uiLiveProtocol' requires '"+ca.disabledProtocol+"' to be enabled")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestUIGridDimensions(t *testing.T) {
+	for _, ca := range []struct {
+		name    string
+		config  string
+		wantErr string
+	}{
+		{
+			"maximum dimensions",
+			"uiAllStreamsRows: 6\nuiAllStreamsCols: 6\n" +
+				"uiViews: [{name: Lobby, rows: 6, cols: 6, paths: [{name: cam, rows: 6, cols: 6}]}]",
+			"",
+		},
+		{"all streams rows", "uiAllStreamsRows: 7", "uiAllStreamsRows must be between 1 and 6"},
+		{"all streams columns", "uiAllStreamsCols: 7", "uiAllStreamsCols must be between 1 and 6"},
+		{
+			"view rows",
+			"uiViews: [{name: Lobby, rows: 7, paths: []}]",
+			"uiViews: rows for view 'Lobby' must be between 1 and 6",
+		},
+		{
+			"view columns",
+			"uiViews: [{name: Lobby, cols: 7, paths: []}]",
+			"uiViews: cols for view 'Lobby' must be between 1 and 6",
+		},
+		{
+			"path rows",
+			"uiViews: [{name: Lobby, rows: 6, paths: [{name: cam, rows: 7}]}]",
+			"uiViews: rows for path 'cam' in view 'Lobby' must be between 1 and 6",
+		},
+		{
+			"path columns",
+			"uiViews: [{name: Lobby, cols: 6, paths: [{name: cam, cols: 7}]}]",
+			"uiViews: cols for path 'cam' in view 'Lobby' must be between 1 and 6",
+		},
+		{
+			"path exceeds view",
+			"uiViews: [{name: Lobby, paths: [{name: cam, cols: 3}]}]",
+			"uiViews: cols for path 'cam' in view 'Lobby' must be between 1 and 2",
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			_, _, err := conf.Load(createTempFile(t, []byte(ca.config)), nil, nil)
+			if ca.wantErr != "" {
+				require.EqualError(t, err, ca.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestUIViewNames(t *testing.T) {
+	const invalidName = "uiViews: invalid view name"
+
+	for _, ca := range []struct {
+		name     string
+		viewName string
+		wantErr  string
+	}{
+		{"valid", "North Lobby_2-West", ""},
+		{"unicode", "Cafe\u0301 東京", ""},
+		{"empty", "", "uiViews: view name is empty"},
+		{"blank", "  ", "uiViews: view name is empty"},
+		{"reserved", "all", "uiViews: view name 'all' is reserved"},
+		{"dot", ".", invalidName},
+		{"double dot", "..", invalidName},
+		{"embedded dot", "Lobby.2", invalidName},
+		{"fullwidth dot", "Lobby\uFF0E2", invalidName},
+		{"slash", "North/Lobby", invalidName},
+		{"backslash", `North\Lobby`, invalidName},
+		{"percent", "North%20Lobby", invalidName},
+		{"query", "Lobby?view", invalidName},
+		{"fragment", "Lobby#2", invalidName},
+		{"markup", "<Lobby>", invalidName},
+		{"control", "North\nLobby", invalidName},
+		{"bidi control", "North\u202eLobby", invalidName},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			data, err := json.Marshal(map[string][]conf.UIView{
+				"uiViews": {{Name: ca.viewName, Paths: []conf.UIViewPath{}}},
+			})
+			require.NoError(t, err)
+
+			cfg, _, err := conf.Load(createTempFile(t, data), nil, nil)
+			if ca.wantErr != "" {
+				require.ErrorContains(t, err, ca.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, cfg.UIViews, 1)
+			require.Equal(t, ca.viewName, cfg.UIViews[0].Name)
+		})
+	}
 }
 
 func TestDefaultConfFile(t *testing.T) {

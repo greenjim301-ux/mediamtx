@@ -183,7 +183,7 @@ func TestStreamResizeOversizedRTPPackets(t *testing.T) {
 					0x27, 0xe5, 0x84, 0x00, 0x00, 0x03, 0x00, 0x04,
 					0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c, 0x60, 0xc9, 0x20,
 				},
-				PPS: []byte{0x08, 0x06, 0x07, 0x08},
+				PPS: []byte{0x68, 0xce, 0x3c, 0x80},
 			}},
 		},
 	}}
@@ -324,7 +324,7 @@ func TestStreamResizeRTPWithExtensions(t *testing.T) {
 			require.LessOrEqual(t, out.MarshalSize(), 1452)
 			require.Equal(t, original.Timestamp, out.Timestamp)
 			require.Equal(t, original.SequenceNumber+uint16(j), out.SequenceNumber)
-			au, decErr := dec.Decode(out)
+			au, _, decErr := dec.Decode2(out)
 			if j < len(pkts)-1 {
 				require.ErrorIs(t, decErr, rtph265.ErrMorePacketsNeeded)
 			} else {
@@ -736,7 +736,7 @@ func TestStreamAlwaysAvailable(t *testing.T) {
 									0x27, 0xe5, 0x84, 0x00, 0x00, 0x03, 0x00, 0x04,
 									0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c, 0x60, 0xc9, 0x20,
 								},
-								PPS: []byte{0x08, 0x06, 0x07, 0x08},
+								PPS: []byte{0x68, 0xce, 0x3c, 0x80},
 							},
 							Samples: []*pmp4.Sample{
 								{

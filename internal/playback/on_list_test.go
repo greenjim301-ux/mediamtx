@@ -1,18 +1,17 @@
-package playback
+package playback_test
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,52 +19,47 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 	mcodecs "github.com/bluenviron/mediacommon/v2/pkg/formats/mp4/codecs"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/conf"
-	"github.com/bluenviron/mediamtx/internal/recordstore"
+	"github.com/bluenviron/mediamtx/internal/playback"
+	"github.com/bluenviron/mediamtx/internal/protocols/httpp"
 	"github.com/bluenviron/mediamtx/internal/test"
 )
 
-// fifoSegments creates segments backed by FIFOs: opening one for reading
-// blocks until a writer shows up, like opening a file on slow storage.
-func fifoSegments(t *testing.T, count int) []*recordstore.Segment {
-	t.Helper()
-	dir := t.TempDir()
-	segments := make([]*recordstore.Segment, count)
-
-	for i := range segments {
-		fpath := filepath.Join(dir, strconv.Itoa(i))
-		err := syscall.Mkfifo(fpath, 0o600)
-		require.NoError(t, err)
-		segments[i] = &recordstore.Segment{Fpath: fpath, Start: time.Unix(int64(i), 0)}
-	}
-
-	return segments
-}
-
-// openWriters opens the write end of every FIFO that has a reader and is
-// not in skip. Readers stay blocked in read() until the returned files are
-// closed, then they get EOF.
-func openWriters(segments []*recordstore.Segment, skip map[string]*os.File) map[string]*os.File {
-	out := make(map[string]*os.File)
-	for _, seg := range segments {
-		if _, ok := skip[seg.Fpath]; ok {
-			continue
+func openListSegmentWriters(paths []string, writers []*os.File) int {
+	count := 0
+	for i, path := range paths {
+		if writers[i] == nil {
+			writers[i], _ = os.OpenFile(path, os.O_WRONLY|unix.O_NONBLOCK, 0)
 		}
-
-		// fails with ENXIO when the FIFO has no reader.
-		f, err := os.OpenFile(seg.Fpath, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-		if err == nil {
-			out[seg.Fpath] = f
+		if writers[i] != nil {
+			count++
 		}
 	}
-	return out
+	return count
 }
 
-func closeAll(files map[string]*os.File) {
-	for _, f := range files {
-		f.Close()
+func closeListSegmentWriters(writers []*os.File) {
+	for i, writer := range writers {
+		if writer != nil {
+			writer.Close()
+			writers[i] = nil
+		}
+	}
+}
+
+func pollListSegmentReads(timeout time.Duration, check func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if check() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -104,7 +98,7 @@ func TestOnList(t *testing.T) {
 
 			checked := false
 
-			s := &Server{
+			s := &playback.Server{
 				Address:      "127.0.0.1:9996",
 				ReadTimeout:  conf.Duration(10 * time.Second),
 				WriteTimeout: conf.Duration(10 * time.Second),
@@ -255,7 +249,7 @@ func writeDuration(f io.ReadWriteSeeker, d time.Duration) error {
 		return fmt.Errorf("ftyp box not found")
 	}
 
-	ftypSize := uint32(buf[0])<<24 | uint32(buf[1])<<16 | uint32(buf[2])<<8 | uint32(buf[3])
+	ftypSize := binary.BigEndian.Uint32(buf)
 
 	_, err = f.Seek(int64(ftypSize), io.SeekStart)
 	if err != nil {
@@ -273,7 +267,7 @@ func writeDuration(f io.ReadWriteSeeker, d time.Duration) error {
 		return fmt.Errorf("moov box not found")
 	}
 
-	moovSize := uint32(buf[0])<<24 | uint32(buf[1])<<16 | uint32(buf[2])<<8 | uint32(buf[3])
+	moovSize := binary.BigEndian.Uint32(buf)
 
 	moovPos, err := f.Seek(8, io.SeekCurrent)
 	if err != nil {
@@ -302,7 +296,7 @@ func writeDuration(f io.ReadWriteSeeker, d time.Duration) error {
 }
 
 func TestOnListInvalidPath(t *testing.T) {
-	s := &Server{
+	s := &playback.Server{
 		Address:      "127.0.0.1:9996",
 		ReadTimeout:  conf.Duration(10 * time.Second),
 		WriteTimeout: conf.Duration(10 * time.Second),
@@ -323,15 +317,18 @@ func TestOnListInvalidPath(t *testing.T) {
 	u, err := url.Parse("http://localhost:9996/list")
 	require.NoError(t, err)
 
-	v := url.Values{}
-	v.Set("path", "group/../cam1")
-	u.RawQuery = v.Encode()
+	for _, invalidPath := range []string{"group/../cam1", "group//cam1"} {
+		v := url.Values{}
+		v.Set("path", invalidPath)
+		u.RawQuery = v.Encode()
 
-	res, err := http.Get(u.String())
-	require.NoError(t, err)
-	defer res.Body.Close()
+		var res *http.Response
+		res, err = http.Get(u.String())
+		require.NoError(t, err)
+		defer res.Body.Close()
 
-	require.Equal(t, http.StatusBadRequest, res.StatusCode)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode)
+	}
 }
 
 func TestOnListCachedDuration(t *testing.T) {
@@ -366,7 +363,7 @@ func TestOnListCachedDuration(t *testing.T) {
 		require.NoError(t, err)
 	}()
 
-	s := &Server{
+	s := &playback.Server{
 		Address:      "127.0.0.1:9996",
 		ReadTimeout:  conf.Duration(10 * time.Second),
 		WriteTimeout: conf.Duration(10 * time.Second),
@@ -414,6 +411,46 @@ func TestOnListCachedDuration(t *testing.T) {
 	}, out)
 }
 
+func TestOnListMounted(t *testing.T) {
+	dir := t.TempDir()
+	writeSegment1(t, filepath.Join(dir, "2008-11-07_11-22-00-500000.mp4"))
+
+	s := &playback.Server{
+		Address:      "127.0.0.1:0",
+		ReadTimeout:  conf.Duration(10 * time.Second),
+		WriteTimeout: conf.Duration(10 * time.Second),
+		PathConfs: map[string]*conf.Path{
+			"mypath": {
+				Name:         "mypath",
+				RecordPath:   filepath.Join(dir, "%Y-%m-%d_%H-%M-%S-%f"),
+				RecordFormat: conf.RecordFormatFMP4,
+			},
+		},
+		AuthManager: test.NilAuthManager,
+		Parent:      test.NilLogger,
+	}
+	require.NoError(t, s.Initialize())
+	defer s.Close()
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://example.com:8050/list?path=mypath", nil)
+	req.Header.Set("X-Forwarded-Proto", "http")
+	s.HTTPHandler().ServeHTTP(w, httpp.WithPathPrefix(req, "/playback"))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var out []struct {
+		URL string `json:"url"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	require.Len(t, out, 1)
+	u, err := url.Parse(out[0].URL)
+	require.NoError(t, err)
+	require.Equal(t, "https", u.Scheme)
+	require.Equal(t, "example.com:8050", u.Host)
+	require.Equal(t, "/playback/get", u.Path)
+	require.Equal(t, "mypath", u.Query().Get("path"))
+}
+
 func TestOnListXForwardedProto(t *testing.T) {
 	dir := t.TempDir()
 
@@ -426,7 +463,7 @@ func TestOnListXForwardedProto(t *testing.T) {
 	err = json.Unmarshal([]byte(`["127.0.0.0/8"]`), &trustedProxies)
 	require.NoError(t, err)
 
-	s := &Server{
+	s := &playback.Server{
 		Address:        "127.0.0.1:9996",
 		ReadTimeout:    conf.Duration(10 * time.Second),
 		WriteTimeout:   conf.Duration(10 * time.Second),
@@ -477,100 +514,217 @@ func TestOnListXForwardedProto(t *testing.T) {
 	}, out)
 }
 
-func TestOnListCanceledContext(t *testing.T) {
+func TestOnListIncompleteSegment(t *testing.T) {
 	dir := t.TempDir()
-	fpath := filepath.Join(dir, "2008-11-07_11-22-00-500000.mp4")
-	writeSegment1(t, fpath)
+	pathDir := filepath.Join(dir, "mypath")
+	require.NoError(t, os.Mkdir(pathDir, 0o755))
 
-	segments := []*recordstore.Segment{{
-		Fpath: fpath,
-		Start: time.Date(2008, 11, 7, 11, 22, 0, 500000000, time.Local),
-	}}
+	completePath := filepath.Join(pathDir, "2008-11-07_11-22-00-000000.mp4")
+	test.WriteRecordingSegment(t, completePath, 2*time.Second, false)
+	complete, err := os.ReadFile(completePath)
+	require.NoError(t, err)
+	boxes, err := amp4.ExtractBoxes(bytes.NewReader(complete), nil, []amp4.BoxPath{
+		{amp4.BoxTypeFtyp()},
+		{amp4.BoxTypeMoov()},
+		{amp4.BoxTypeMoov(), amp4.BoxTypeMvhd()},
+		{amp4.BoxTypeMdat()},
+	})
+	require.NoError(t, err)
+	require.Len(t, boxes, 5)
+	ftyp, moov, mvhd, firstMdat := boxes[0], boxes[1], boxes[2], boxes[3]
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	s := &playback.Server{
+		Address:      "127.0.0.1:9996",
+		ReadTimeout:  conf.Duration(10 * time.Second),
+		WriteTimeout: conf.Duration(10 * time.Second),
+		PathConfs: map[string]*conf.Path{
+			"mypath": {
+				Name:         "mypath",
+				RecordPath:   filepath.Join(dir, "%path/%Y-%m-%d_%H-%M-%S-%f"),
+				RecordFormat: conf.RecordFormatFMP4,
+			},
+		},
+		AuthManager: test.NilAuthManager,
+		Parent:      test.NilLogger,
+	}
+	require.NoError(t, s.Initialize())
+	defer s.Close()
 
-	_, err := parseAndConcatenate(ctx, conf.RecordFormatFMP4, segments)
-	require.ErrorIs(t, err, context.Canceled)
-}
+	incompletePath := filepath.Join(pathDir, "2008-11-07_11-23-00-000000.mp4")
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, ca := range []struct {
+		name string
+		size uint64
+	}{
+		{"empty segment", 0},
+		{"partial ftyp header", ftyp.Offset + ftyp.HeaderSize - 1},
+		{"partial moov header", moov.Offset + moov.HeaderSize - 1},
+		{"partial mvhd payload", mvhd.Offset + mvhd.Size - 1},
+		{"partial moov payload after mvhd", moov.Offset + moov.Size - 1},
+		{"partial first fragment", firstMdat.Offset + firstMdat.Size - 1},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(incompletePath, complete[:ca.size], 0o644))
 
-func TestParseSegmentsCanceled(t *testing.T) {
-	fpath := filepath.Join(t.TempDir(), "2008-11-07_11-22-00-500000.mp4")
-	writeSegment1(t, fpath)
+			t.Run("with complete segment", func(t *testing.T) {
+				res, requestErr := client.Get("http://127.0.0.1:9996/list?path=mypath")
+				require.NoError(t, requestErr)
+				defer res.Body.Close()
+				require.Equal(t, http.StatusOK, res.StatusCode)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+				var entries []struct {
+					Start    time.Time `json:"start"`
+					Duration float64   `json:"duration"`
+				}
+				require.NoError(t, json.NewDecoder(res.Body).Decode(&entries))
+				require.Len(t, entries, 1)
+				require.True(t, entries[0].Start.Equal(time.Date(2008, 11, 7, 11, 22, 0, 0, time.Local)))
+				require.Equal(t, float64(2), entries[0].Duration)
+			})
 
-	_, err := parseSegments(ctx, []*recordstore.Segment{{
-		Fpath: fpath,
-		Start: time.Date(2008, 11, 7, 11, 22, 0, 500000000, time.Local),
-	}})
-	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestParseSegmentsMaxParallel(t *testing.T) {
-	segments := fifoSegments(t, 4*maxParallelSegmentReads)
-
-	done := make(chan struct{})
-	go func() {
-		// every read fails with EOF, since nothing is written to the FIFOs.
-		_, _ = parseSegments(context.Background(), segments)
-		close(done)
-	}()
-
-	maxReaders := 0
-
-	for {
-		time.Sleep(50 * time.Millisecond)
-
-		writers := openWriters(segments, nil)
-		maxReaders = max(maxReaders, len(writers))
-		closeAll(writers)
-
-		select {
-		case <-done:
-			require.Greater(t, maxReaders, 1)
-			require.LessOrEqual(t, maxReaders, maxParallelSegmentReads)
-			return
-		default:
-		}
+			t.Run("only incomplete segment", func(t *testing.T) {
+				start := time.Date(2008, 11, 7, 11, 23, 0, 0, time.Local)
+				res, requestErr := client.Get("http://127.0.0.1:9996/list?path=mypath&start=" +
+					url.QueryEscape(start.Format(time.RFC3339)))
+				require.NoError(t, requestErr)
+				defer res.Body.Close()
+				require.Equal(t, http.StatusNotFound, res.StatusCode)
+			})
+		})
 	}
 }
 
-func TestParseSegmentsCanceledWhileReading(t *testing.T) {
-	segments := fifoSegments(t, 4*maxParallelSegmentReads)
-	ctx, cancel := context.WithCancel(context.Background())
+func TestOnListSegmentLookupStatus(t *testing.T) {
+	dir := t.TempDir()
+	blocked := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(blocked, nil, 0o644))
 
-	var err error
-	done := make(chan struct{})
-	go func() {
-		_, err = parseSegments(ctx, segments)
-		close(done)
-	}()
-
-	// wait until all reads in progress are blocked.
-	writers := make(map[string]*os.File)
-	for len(writers) < maxParallelSegmentReads {
-		time.Sleep(10 * time.Millisecond)
-		maps.Copy(writers, openWriters(segments, writers))
+	s := &playback.Server{
+		Address:      "127.0.0.1:9996",
+		ReadTimeout:  conf.Duration(10 * time.Second),
+		WriteTimeout: conf.Duration(10 * time.Second),
+		PathConfs: map[string]*conf.Path{
+			"missing": {
+				Name:         "missing",
+				RecordPath:   filepath.Join(dir, "%path", "%Y-%m-%d_%H-%M-%S-%f"),
+				RecordFormat: conf.RecordFormatFMP4,
+			},
+			"blocked": {
+				Name:         "blocked",
+				RecordPath:   filepath.Join(blocked, "%path", "%Y-%m-%d_%H-%M-%S-%f"),
+				RecordFormat: conf.RecordFormatFMP4,
+			},
+		},
+		AuthManager: test.NilAuthManager,
+		Parent:      test.NilLogger,
 	}
+	require.NoError(t, s.Initialize())
+	defer s.Close()
 
-	cancel()
-	closeAll(writers)
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, ca := range []struct {
+		path   string
+		status int
+	}{
+		{"missing", http.StatusNotFound},
+		{"blocked", http.StatusInternalServerError},
+	} {
+		t.Run(ca.path, func(t *testing.T) {
+			query := url.Values{"path": {ca.path}}
+			res, err := client.Get("http://127.0.0.1:9996/list?" + query.Encode())
+			require.NoError(t, err)
+			defer res.Body.Close()
+			require.Equal(t, ca.status, res.StatusCode)
+		})
+	}
+}
 
-	// any read started after cancel() blocks in open() forever.
-	select {
-	case <-done:
-		require.Error(t, err)
+func TestOnListParallelSegmentReads(t *testing.T) {
+	const maxReaders = 16
+	const wait = 3 * time.Second
 
-	case <-time.After(2 * time.Second):
-		for {
-			closeAll(openWriters(segments, nil))
-			select {
-			case <-done:
-				t.Fatal("segments were read after the context was canceled")
-			case <-time.After(20 * time.Millisecond):
+	for _, ca := range []string{"bounded", "canceled"} {
+		t.Run(ca, func(t *testing.T) {
+			dir := t.TempDir()
+			paths := make([]string, 2*maxReaders)
+			for i := range paths {
+				start := time.Date(2008, 11, 7, 11, 22, i, 0, time.UTC)
+				paths[i] = filepath.Join(dir, start.Format("2006-01-02_15-04-05")+".mp4")
+				require.NoError(t, unix.Mkfifo(paths[i], 0o600))
 			}
-		}
+
+			s := &playback.Server{
+				Address:      "127.0.0.1:0",
+				ReadTimeout:  conf.Duration(10 * time.Second),
+				WriteTimeout: conf.Duration(10 * time.Second),
+				PathConfs: map[string]*conf.Path{
+					"mypath": {
+						Name:         "mypath",
+						RecordPath:   filepath.Join(dir, "%Y-%m-%d_%H-%M-%S"),
+						RecordFormat: conf.RecordFormatFMP4,
+					},
+				},
+				AuthManager: test.NilAuthManager,
+				Parent:      test.NilLogger,
+			}
+			require.NoError(t, s.Initialize())
+			t.Cleanup(s.Close)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/list?path=mypath", nil)
+			res := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.HTTPHandler().ServeHTTP(res, req)
+			}()
+
+			writers := make([]*os.File, len(paths))
+			requestDone := func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+					return false
+				}
+			}
+			drain := func() bool {
+				if requestDone() {
+					return true
+				}
+				openListSegmentWriters(paths, writers)
+				closeListSegmentWriters(writers)
+				return false
+			}
+			t.Cleanup(func() {
+				cancel()
+				closeListSegmentWriters(writers)
+				require.True(t, pollListSegmentReads(wait, drain), "failed to drain the list request")
+			})
+
+			readyReaders := 2
+			if ca == "canceled" {
+				readyReaders = maxReaders
+			}
+			require.True(t, pollListSegmentReads(wait, func() bool {
+				return openListSegmentWriters(paths, writers) >= readyReaders
+			}), "expected at least %d concurrent segment reads", readyReaders)
+
+			if ca == "canceled" {
+				cancel()
+				closeListSegmentWriters(writers)
+				require.True(t, pollListSegmentReads(wait, requestDone), "reads continued after cancellation")
+				require.Empty(t, res.Body.String())
+				return
+			}
+
+			// Keep writers open while counting so readers cannot advance to another segment.
+			require.False(t, pollListSegmentReads(100*time.Millisecond, func() bool {
+				return openListSegmentWriters(paths, writers) > maxReaders
+			}), "expected at most %d concurrent segment reads", maxReaders)
+			closeListSegmentWriters(writers)
+			require.True(t, pollListSegmentReads(wait, drain), "list request did not finish")
+			require.Equal(t, http.StatusNotFound, res.Code)
+		})
 	}
 }

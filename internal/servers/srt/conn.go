@@ -184,13 +184,11 @@ func (c *conn) runInner() error {
 }
 
 func (c *conn) runInner2(errGroupCtx context.Context, errGroup *errgroup.Group) error {
-	c.Log(logger.Debug, "stream ID: %v", c.connReq.StreamId())
-
 	var streamID streamID
 	err := streamID.unmarshal(c.connReq.StreamId())
 	if err != nil {
 		c.connReq.Reject(srt.REJ_PEER)
-		return fmt.Errorf("invalid stream ID '%s': %w", c.connReq.StreamId(), err)
+		return fmt.Errorf("invalid stream ID: %w", err)
 	}
 
 	if streamID.mode == streamIDModePublish {
@@ -319,6 +317,7 @@ func (c *conn) runPublish(errGroupCtx context.Context, errGroup *errgroup.Group,
 	c.mutex.Unlock()
 
 	for {
+		sconn.SetReadDeadline(time.Now().Add(time.Duration(c.readTimeout)))
 		err = r.Read()
 		if err != nil {
 			return err

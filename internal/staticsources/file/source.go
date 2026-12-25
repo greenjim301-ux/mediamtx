@@ -22,7 +22,6 @@ const maxFrameSize = 32 * 1024 * 1024
 type parent interface {
 	logger.Writer
 	SetReady(defs.PathSourceStaticSetReadyReq) defs.PathSourceStaticSetReadyRes
-	SetNotReady(defs.PathSourceStaticSetNotReadyReq)
 }
 
 // Source reads the first supported video track; all other tracks are ignored.
@@ -177,7 +176,6 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	if res.Err != nil {
 		return res.Err
 	}
-	defer s.Parent.SetNotReady(defs.PathSourceStaticSetNotReadyReq{})
 	s.Log(logger.Info, "looping %s (video only)", path)
 	start := time.Now()
 	var base time.Duration

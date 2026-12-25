@@ -135,7 +135,6 @@ func (s *testMoqServer) runSession(c *conn.Conn) {
 		if err != nil {
 			return err
 		}
-		defer setupWriter.Close() //nolint:errcheck
 
 		return setupWriter.WriteMessage(&controlmessage.Setup{})
 	})
@@ -175,18 +174,23 @@ func (s *testMoqServer) handleUniStream(uni *conn.IncomingUniStream) error {
 	}
 
 	if isSubGroup {
-		sg, readErr := uni.ReadSubGroup()
+		h, readErr := uni.ReadSubGroupHeader()
 		if readErr != nil {
 			return readErr
 		}
 
-		if len(sg.Objects) == 0 {
+		objs, readErr := uni.ReadSubGroupObjects(h)
+		if readErr != nil {
+			return readErr
+		}
+
+		if len(objs) == 0 {
 			return fmt.Errorf("subgroup has no objects")
 		}
 
 		hasTS := false
 		var ptsValue int64
-		for _, pr := range sg.Objects[0].Properties {
+		for _, pr := range objs[0].Properties {
 			if ts, ok := pr.(*property.Timestamp); ok {
 				hasTS = true
 				ptsValue = int64(*ts)
@@ -195,8 +199,8 @@ func (s *testMoqServer) handleUniStream(uni *conn.IncomingUniStream) error {
 
 		select {
 		case s.received <- receivedTrack{
-			alias:    sg.Header.TrackAlias,
-			payload:  sg.Objects[0].Payload,
+			alias:    h.TrackAlias,
+			payload:  objs[0].Payload,
 			hasTS:    hasTS,
 			ptsValue: ptsValue,
 		}:
@@ -475,7 +479,8 @@ func TestPathForward(t *testing.T) {
 	require.NotNil(t, rtmpItem)
 	require.NotNil(t, moqItem)
 	require.Equal(t, rtmpDest, apiMapString(rtmpItem["conf"].(map[string]any), "dest"))
-	require.Equal(t, moqDest, apiMapString(moqItem["conf"].(map[string]any), "dest"))
+	require.Equal(t, "moqt://<redacted>:<redacted>@"+moqServer.address+"/teststream?key=value",
+		apiMapString(moqItem["conf"].(map[string]any), "dest"))
 	require.Equal(t, string(defs.APIForwardDestProtocolRTMP), apiMapString(rtmpItem, "protocol"))
 	require.Equal(t, string(defs.APIForwardDestProtocolMoQ), apiMapString(moqItem, "protocol"))
 	require.Equal(t, float64(1), apiMapNumber(rtmpItem, "pos"))

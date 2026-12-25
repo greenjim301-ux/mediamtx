@@ -2,6 +2,7 @@
 package conf
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/conf/env"
 	"github.com/bluenviron/mediamtx/internal/conf/yamlwrapper"
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/protocols/httpp"
 )
 
 // ErrPathNotFound is returned when a path is not found.
@@ -293,19 +296,30 @@ type Conf struct {
 	RunOnDisconnect     string          `json:"runOnDisconnect"`
 
 	// Authentication
-	AuthMethod                AuthMethod                   `json:"authMethod"`
-	AuthInternalUsers         []AuthInternalUser           `json:"authInternalUsers"`
-	AuthHTTPAddress           string                       `json:"authHTTPAddress"`
-	ExternalAuthenticationURL *string                      `json:"externalAuthenticationURL,omitempty" deprecated:"true"`
-	AuthHTTPFingerprint       string                       `json:"authHTTPFingerprint"`
-	AuthHTTPExclude           []AuthInternalUserPermission `json:"authHTTPExclude"`
-	AuthJWTJWKS               string                       `json:"authJWTJWKS"`
-	AuthJWTJWKSFingerprint    string                       `json:"authJWTJWKSFingerprint"`
-	AuthJWTClaimKey           string                       `json:"authJWTClaimKey"`
-	AuthJWTExclude            []AuthInternalUserPermission `json:"authJWTExclude"`
-	AuthJWTInHTTPQuery        *bool                        `json:"authJWTInHTTPQuery,omitempty" deprecated:"true"`
-	AuthJWTIssuer             string                       `json:"authJWTIssuer"`
-	AuthJWTAudience           string                       `json:"authJWTAudience"`
+	AuthMethod                AuthMethod                    `json:"authMethod"`
+	AuthInternalUsers         []AuthInternalUser            `json:"authInternalUsers"`
+	AuthHTTPAddress           string                        `json:"authHTTPAddress"`
+	ExternalAuthenticationURL *string                       `json:"externalAuthenticationURL,omitempty" deprecated:"true"`
+	AuthHTTPFingerprint       string                        `json:"authHTTPFingerprint"`
+	AuthHTTPExclude           *[]AuthInternalUserPermission `json:"authHTTPExclude,omitempty" deprecated:"true"`
+	AuthJWTJWKS               string                        `json:"authJWTJWKS"`
+	AuthJWTJWKSFingerprint    string                        `json:"authJWTJWKSFingerprint"`
+	AuthJWTClaimKey           string                        `json:"authJWTClaimKey"`
+	AuthJWTExclude            *[]AuthInternalUserPermission `json:"authJWTExclude,omitempty" deprecated:"true"`
+	AuthJWTInHTTPQuery        *bool                         `json:"authJWTInHTTPQuery,omitempty" deprecated:"true"`
+	AuthJWTIssuer             string                        `json:"authJWTIssuer"`
+	AuthJWTAudience           string                        `json:"authJWTAudience"`
+
+	// Web UI
+	UI               bool     `json:"ui"`
+	UIAddress        string   `json:"uiAddress"`
+	UIServerKey      string   `json:"uiServerKey"`
+	UIServerCert     string   `json:"uiServerCert"`
+	UILiveProtocol   string   `json:"uiLiveProtocol"`
+	UIAllStreamsRows int      `json:"uiAllStreamsRows"`
+	UIAllStreamsCols int      `json:"uiAllStreamsCols"`
+	UIHost           string   `json:"uiHost"`
+	UIViews          []UIView `json:"uiViews"`
 
 	// Control API
 	API                    bool       `json:"api"`
@@ -510,6 +524,14 @@ func (conf *Conf) setDefaults() {
 	conf.AuthMethod = AuthMethodInternal
 	conf.AuthInternalUsers = deepClone(reflect.ValueOf(defaultAuthInternalUsers)).Interface().([]AuthInternalUser)
 	conf.AuthJWTClaimKey = "mediamtx_permissions"
+
+	// Web UI
+	conf.UIAddress = ":8050"
+	conf.UIServerKey = "auto.key"
+	conf.UIServerCert = "auto.crt"
+	conf.UILiveProtocol = "webrtc"
+	conf.UIAllStreamsRows = 2
+	conf.UIAllStreamsCols = 2
 
 	// Control API
 	conf.APIAddress = ":9997"
@@ -764,6 +786,70 @@ func (conf *Conf) validate(l logger.Writer) error {
 		conf.HasDeprecatedCredentials = true
 	} else {
 		conf.HasDeprecatedCredentials = false
+	}
+
+	// Web UI
+
+	if conf.UI {
+		if !conf.API || !conf.PPROF || !conf.Playback {
+			return fmt.Errorf("'ui' requires 'api', 'pprof' and 'playback' to be enabled")
+		}
+		if conf.UIAddress == "" {
+			return fmt.Errorf("'uiAddress' must be set when UI is enabled")
+		}
+		_, rawPort, err := net.SplitHostPort(conf.UIAddress)
+		port, portErr := strconv.ParseUint(rawPort, 10, 16)
+		if err != nil || portErr != nil || port == 0 {
+			return fmt.Errorf("'uiAddress' must contain a fixed port")
+		}
+	}
+
+	if conf.UIAllStreamsRows < 1 || conf.UIAllStreamsRows > uiMaxGridDimension {
+		return fmt.Errorf("uiAllStreamsRows must be between 1 and %d", uiMaxGridDimension)
+	}
+	if conf.UIAllStreamsCols < 1 || conf.UIAllStreamsCols > uiMaxGridDimension {
+		return fmt.Errorf("uiAllStreamsCols must be between 1 and %d", uiMaxGridDimension)
+	}
+
+	uiViewNames := make(map[string]struct{}, len(conf.UIViews))
+	for _, view := range conf.UIViews {
+		if strings.TrimSpace(view.Name) == "" {
+			return fmt.Errorf("uiViews: view name is empty")
+		}
+		if !reUIViewName.MatchString(view.Name) {
+			return fmt.Errorf("uiViews: invalid view name %q: only letters, combining marks, numbers, "+
+				"spaces, hyphens and underscores are allowed", view.Name)
+		}
+		if view.Name == "all" {
+			return fmt.Errorf("uiViews: view name 'all' is reserved")
+		}
+		if _, ok := uiViewNames[view.Name]; ok {
+			return fmt.Errorf("uiViews: duplicate view name '%s'", view.Name)
+		}
+		rows := *cmp.Or(view.Rows, new(2))
+		cols := *cmp.Or(view.Cols, new(2))
+		if rows < 1 || rows > uiMaxGridDimension {
+			return fmt.Errorf("uiViews: rows for view '%s' must be between 1 and %d", view.Name, uiMaxGridDimension)
+		}
+		if cols < 1 || cols > uiMaxGridDimension {
+			return fmt.Errorf("uiViews: cols for view '%s' must be between 1 and %d", view.Name, uiMaxGridDimension)
+		}
+		for _, path := range view.Paths {
+			if path.Name == "" {
+				return fmt.Errorf("uiViews: path name is empty in view '%s'", view.Name)
+			}
+			tileRows := *cmp.Or(path.Rows, new(1))
+			tileCols := *cmp.Or(path.Cols, new(1))
+			if tileRows < 1 || tileRows > rows {
+				return fmt.Errorf("uiViews: rows for path '%s' in view '%s' must be between 1 and %d",
+					path.Name, view.Name, rows)
+			}
+			if tileCols < 1 || tileCols > cols {
+				return fmt.Errorf("uiViews: cols for path '%s' in view '%s' must be between 1 and %d",
+					path.Name, view.Name, cols)
+			}
+		}
+		uiViewNames[view.Name] = struct{}{}
 	}
 
 	// Control API (deprecated params)
@@ -1112,6 +1198,23 @@ func (conf *Conf) validate(l logger.Writer) error {
 		return fmt.Errorf("'moqQUICAddress' must be set when MoQ is enabled")
 	}
 
+	// Web UI live protocol
+
+	var uiLiveProtocolEnabled bool
+	switch conf.UILiveProtocol {
+	case "moq":
+		uiLiveProtocolEnabled = conf.MoQ
+	case "hls":
+		uiLiveProtocolEnabled = conf.HLS
+	case "webrtc":
+		uiLiveProtocolEnabled = conf.WebRTC
+	default:
+		return fmt.Errorf("invalid uiLiveProtocol: '%s'", conf.UILiveProtocol)
+	}
+	if conf.UI && !uiLiveProtocolEnabled {
+		return fmt.Errorf("'uiLiveProtocol' requires '%s' to be enabled", conf.UILiveProtocol)
+	}
+
 	// Record (deprecated)
 
 	if conf.Record != nil {
@@ -1222,9 +1325,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 			return fmt.Errorf("'authHTTPAddress' is empty")
 		}
 
-		if conf.AuthHTTPAddress != "" &&
-			!strings.HasPrefix(conf.AuthHTTPAddress, "http://") &&
-			!strings.HasPrefix(conf.AuthHTTPAddress, "https://") {
+		if _, err := httpp.ParseURL(conf.AuthHTTPAddress); err != nil {
 			return fmt.Errorf("'externalAuthenticationURL' must be a HTTP URL")
 		}
 
@@ -1233,15 +1334,21 @@ func (conf *Conf) validate(l logger.Writer) error {
 			return fmt.Errorf("'authJWTJWKS' is empty")
 		}
 
-		if conf.AuthJWTJWKS != "" &&
-			!strings.HasPrefix(conf.AuthJWTJWKS, "http://") &&
-			!strings.HasPrefix(conf.AuthJWTJWKS, "https://") {
+		if _, err := httpp.ParseURL(conf.AuthJWTJWKS); err != nil {
 			return fmt.Errorf("'authJWTJWKS' must be a HTTP URL")
 		}
 
 		if conf.AuthJWTClaimKey == "" {
 			return fmt.Errorf("'authJWTClaimKey' is empty")
 		}
+	}
+
+	if conf.AuthHTTPExclude != nil {
+		l.Log(logger.Warn, "parameter 'authHTTPExclude' is deprecated and will be removed in a future release")
+	}
+
+	if conf.AuthJWTExclude != nil {
+		l.Log(logger.Warn, "parameter 'authJWTExclude' is deprecated and will be removed in a future release")
 	}
 
 	if conf.AuthJWTInHTTPQuery != nil {
