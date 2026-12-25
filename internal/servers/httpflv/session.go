@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -56,6 +58,24 @@ func (w wsWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// gatedWriter serializes writes so the reader can be registered before the
+// FLV header is sent, without letting media tags precede the header or be
+// written after a header write error.
+type gatedWriter struct {
+	mu        sync.Mutex
+	w         io.Writer
+	headerErr error
+}
+
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.headerErr != nil {
+		return 0, g.headerErr
+	}
+	return g.w.Write(p)
 }
 
 type session struct {
@@ -136,7 +156,7 @@ func (s *session) runInner(ctx *gin.Context) error {
 
 	r := &stream.Reader{Parent: s}
 
-	w := &flv.Writer{W: flushWriter{ctx.Writer}}
+	w := &flv.Writer{}
 
 	err = flv.FromStream(res.Stream.OrigDesc, r, w)
 	if err != nil {
@@ -144,6 +164,7 @@ func (s *session) runInner(ctx *gin.Context) error {
 		return err
 	}
 
+	var rawW io.Writer
 	var wsClosed chan struct{}
 	if isWS {
 		var conn *websocket.Conn
@@ -153,7 +174,7 @@ func (s *session) runInner(ctx *gin.Context) error {
 		}
 		defer conn.Close()
 
-		w.W = wsWriter{
+		rawW = wsWriter{
 			conn:         conn,
 			writeTimeout: s.writeTimeout,
 		}
@@ -171,12 +192,11 @@ func (s *session) runInner(ctx *gin.Context) error {
 		ctx.Header("Content-Type", "video/x-flv")
 		ctx.Header("Cache-Control", "no-cache")
 		ctx.Writer.WriteHeader(http.StatusOK)
+		rawW = flushWriter{ctx.Writer}
 	}
 
-	err = w.WriteHeader()
-	if err != nil {
-		return err
-	}
+	gw := &gatedWriter{w: rawW}
+	w.W = gw
 
 	s.Log(logger.Info, "is reading from path '%s', %s", res.Path.Name(), defs.FormatsInfo(r.Formats()))
 
@@ -190,8 +210,27 @@ func (s *session) runInner(ctx *gin.Context) error {
 	})
 	defer onUnreadHook()
 
+	// Register the reader while holding gw.mu so any client that observes the
+	// FLV header is guaranteed to be registered, while tags wait for the header.
+	gw.mu.Lock()
 	res.Stream.AddReader(r)
 	defer res.Stream.RemoveReader(r)
+	headerDone := false
+	defer func() {
+		if !headerDone {
+			gw.mu.Unlock()
+		}
+	}()
+
+	headerW := *w
+	headerW.W = rawW
+	err = headerW.WriteHeader()
+	gw.headerErr = err
+	headerDone = true
+	gw.mu.Unlock()
+	if err != nil {
+		return err
+	}
 
 	var authExpired <-chan time.Time
 	if res.AuthRes != nil && res.AuthRes.ExpiresAt != nil {

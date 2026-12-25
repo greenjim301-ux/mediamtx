@@ -2,6 +2,8 @@ package httpflv
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -232,4 +234,45 @@ func TestServerReadWebSocket(t *testing.T) {
 	require.Equal(t, websocket.BinaryMessage, msgType)
 	require.Greater(t, len(tag), 11)
 	require.Equal(t, byte(9), tag[0]) // video tag
+}
+
+func TestGatedWriterHeaderOrderingAndError(t *testing.T) {
+	t.Run("tag_waits_for_header", func(t *testing.T) {
+		var buf bytes.Buffer
+		gw := &gatedWriter{w: &buf}
+
+		gw.mu.Lock()
+		done := make(chan error, 1)
+		go func() {
+			_, err := gw.Write([]byte("tag"))
+			done <- err
+		}()
+
+		select {
+		case err := <-done:
+			t.Fatalf("tag write completed before header unlock: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		_, err := buf.Write([]byte("FLV"))
+		require.NoError(t, err)
+		gw.mu.Unlock()
+
+		require.NoError(t, <-done)
+		require.Equal(t, "FLVtag", buf.String())
+	})
+
+	t.Run("header_error_blocks_tag", func(t *testing.T) {
+		var buf bytes.Buffer
+		gw := &gatedWriter{w: &buf}
+		headerErr := errors.New("broken pipe")
+
+		gw.mu.Lock()
+		gw.headerErr = headerErr
+		gw.mu.Unlock()
+
+		_, err := gw.Write([]byte("tag"))
+		require.ErrorIs(t, err, headerErr)
+		require.Empty(t, buf.String())
+	})
 }
